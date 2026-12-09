@@ -1,0 +1,79 @@
+{
+  "population": 0,
+  "event_index": 5,
+  "population_directory": "D:\\pyProjects\\LIGO_SGWB\\tmp\\population_summary_check\\pop00000",
+  "injection_parameters": {
+    "geocent_time": 64.0
+  },
+  "selection_snr_gwfast": 10.0,
+  "results": [
+    {
+      "case": "original",
+      "network_snr": 24.47941780341438,
+      "snr_H1": 18.376524281351042,
+      "snr_L1": 16.172360722264276,
+      "peak_lag_seconds": -0.01171875,
+      "network_snr_at_injection": 24.389288490616348,
+      "ratio_to_original": 1.0
+    },
+    {
+      "case": "manual",
+      "network_snr": 232.10767531171726,
+      "snr_H1": 176.2564151421502,
+      "snr_L1": 151.02201514960515,
+      "peak_lag_seconds": 0.0,
+      "network_snr_at_injection": 232.10767531171726,
+      "ratio_to_original": 9.481748184360127
+    },
+    {
+      "case": "model",
+      "network_snr": 232.10767531171726,
+      "snr_H1": 176.2564151421502,
+      "snr_L1": 151.02201514960515,
+      "peak_lag_seconds": 0.0,
+      "network_snr_at_injection": 232.10767531171726,
+      "ratio_to_original": 9.481748184360127
+    }
+  ],
+  "injected_event_count": 1,
+  "band_hz": [
+    20.0,
+    100.0
+  ],
+  "sampling_frequency": 256.0,
+  "parent_sample_bounds": [
+    15872,
+    16896
+  ],
+  "noise_amplitude_factor": 0.1,
+  "offsource_sample_regions": [
+    [
+      4096,
+      15104
+    ],
+    [
+      17664,
+      28672
+    ]
+  ],
+  "psd_fft_seconds": 8.0,
+  "psd_padding_seconds": 4.0,
+  "welch_segments": {
+    "original": {
+      "H1": 18,
+      "L1": 18
+    },
+    "manual": {
+      "H1": 18,
+      "L1": 18
+    },
+    "model": {
+      "H1": 18,
+      "L1": 18
+    }
+  },
+  "peak_search_seconds": 0.1,
+  "taper_alpha": 0.02,
+  "method": "Known isolated-event template; complex matched filter; H1/L1 magnitude combined at one common lag; separate Welch PSD per case excluding all injected events.",
+  "caveat": "GWFAST selection SNR differs from measured matched-filter SNR. Model-output SNR is an empirical statistic, not calibrated detection significance."
+}

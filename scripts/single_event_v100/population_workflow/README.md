@@ -1,0 +1,84 @@
+# 种群注入、降噪与三组参数估计
+
+所有参数在代码顶部修改，无需命令行参数。
+
+**要独立测试 50 个事件的三组 SNR：** 运行 `python run_50_event_snrs.py`。每次用新的超参数、CBC 和噪声种子采样一个种群，只注入 GWFAST 网络 SNR≤12 的事件，从中随机选一个事件；没有 SNR 下限，也不要求孤立。累计 50 个来自不同种群的事件。匹配滤波使用单独保存的选中事件波形，避免模板混入重叠的其他事件；待测数据仍保留整个种群，重叠会影响实际 SNR。三组通过 PyCBC 和各组完整 2048 秒 PSD 计算网络 SNR，不做 Bilby 参数估计。中断后运行同一命令即可续跑，已完成事件不再生成。
+
+输出在本文件夹 `runs/batch_50_event_snrs_le12_short_event/`（与旧的整段匹配滤波结果分开）：`snr_results.csv` 保存三组 SNR、比值和每个事件参数；`snr_results.json` 另含种群超参数与详细记录；`snr_ratios.png/pdf` 横轴为事件编号，纵轴为手动/原始及模型/原始的 SNR 比值，虚线为 1。`progress.json` 记录完成数量。最大尝试次数、目标事件数量与种子在脚本顶部修改。默认 `KEEP_FULL_FRAMES=False`，每个事件成功记录后仅删除本批次的完整数组，以免 50 个长序列占用大量磁盘；改为 True 可保留。原先 `runs/multi_event_isolated/` 的数据不受影响。
+
+**要跑完整流程：** 在本文件夹执行：
+
+```bash
+python run_all.py
+```
+
+流程：超参数采样 → CBC 事件采样 → GWFAST 计算网络 SNR → 只注入 SNR<12 的事件 → 选取 9<SNR<12 且与其他注入事件不重叠的最高 SNR 事件 → 将全部合格事件叠加原始强度噪声，整段 2048 秒输入模型 → 截取同一事件片段 → 输出波形图和三组匹配滤波 SNR → 对原始、手动噪声乘 0.1、模型降噪三组事件片段分别运行 Bilby/Dynesty。
+
+截取窗口包含物理波形时长和边缘余量，并检查其不与任何其他注入事件的物理区间重叠。参数估计使用短片段，模型输入仍为整个种群的 2048 秒序列。
+
+**要改运行设置：** 修改 `run_all.py` 顶部的输出目录、种群数量、是否运行 PE 和采样器参数。生成、事件筛选和模型设置在 `run_population_denoise.py` 顶部。
+
+**要复用已有结果继续画图和参数估计：** 将 `run_all.py` 中 `EXISTING_POPULATION_DIR` 设为实际 `popXXXXX` 路径，再运行 `python run_all.py`。相对路径以本文件夹为基准。
+
+**要只画图和计算 SNR：** 修改汇总脚本顶部的 `RUN_ROOT`/`POPULATION_DIR` 后运行：
+
+```bash
+python summarize_population_denoise.py
+```
+
+三组匹配滤波均使用 `event_metadata.json` 中 `parent_sample_bounds` 指定的同一事件短片段，与参数估计窗口相同；模板也截取相同窗口。PSD 仍由各组完整 2048 秒数据分别估计，不是用短片段估计。原始为全部信号加原始噪声，手动为全部信号加 0.1 倍噪声，模型为完整序列经过模型后再截取。50 事件批次也按此方式计算，但它不要求孤立，窗口内可能包含其他事件。H1/L1 在同一偏移处合成网络 SNR，在 ±0.1 秒范围内取峰值。
+
+已有单次结果只运行上述汇总命令即可更新 SNR 和图，不用重新生成或运行模型、PE。批量新版默认使用新目录，避免与旧的整段匹配滤波结果混用；若旧批次已删除完整数组，不能直接重算旧事件。
+
+**要只运行三组参数估计：** 修改 PE 脚本顶部的 `RUN_ROOT`/`POPULATION_DIR` 后运行：
+
+```bash
+python run_three_case_pe.py
+```
+
+**要把已有后验重新画成 68%/95% 两条轮廓线，并补画高斯残差图：** 修改 `replot_corner.py` 顶部的目录后运行 `python replot_corner.py`，无需重新采样。原始、手动降噪和模型降噪三组都会更新 `corner.png` / `corner.pdf`，并在 `isolated_event/residual_gaussian/` 生成离事件区残差、事件窗口残差及共同尺度幅度对比图。完整流程运行时也会自动生成这些高斯残差诊断图。
+
+默认输出均位于本文件夹的 `runs/multi_event_isolated/`：
+
+**要检查三组后验是否包含注入真值：** 运行 `python check_posterior_intervals.py`。脚本直接读取已有的 `posterior_samples.csv`，无需 Bilby 或重新采样；多个种群时在顶部设置 `POPULATION_DIR`。终端打印每个参数是否落在 68%/95% 一维等尾可信区间，详细上下界保存到该种群 `isolated_event/bilby_pe/credible_interval_checks.csv`，同时输出 TXT/JSON。68% 使用 16%/84% 分位数，95% 使用 2.5%/97.5% 分位数；它们不是 corner 图的二维联合轮廓。周期角按已保存坐标计算，跨零边界风险在表中标记。
+
+```text
+runs/multi_event_isolated/
+  summary.txt/json/csv
+  popXXXXX/
+    full_frame.npz
+    isolated_event/
+      event_timeseries.png        纯信号、原始、手动和模型的事件波形
+      full_frame_timeseries.png   整段 2048 秒三组序列
+      summary.txt/json/csv        事件与三组 SNR 汇总
+      bilby_pe/
+        original/
+        manual/
+        model/
+          corner.png / corner.pdf
+          posterior_samples.csv
+          posterior_summary.json
+          H1_psd.txt / L1_psd.txt
+          pe_settings.json
+        three_case_summary.json
+```
+
+从头生成时若 `RUN_ROOT` 已存在会拒绝覆盖；请修改输出目录，或使用复用设置。恢复 PE 时使用原有数据和相同配置。
+
+事件筛选使用 GWFAST 理论 SNR；最终比较由 `snr_utils.py` 调用 `pycbc.filter.matched_filter` 计算复数匹配滤波 SNR，模板归一化使用 `pycbc.filter.sigmasq`，匹配滤波用的 PSD 由各组完整 2048 秒序列分别估计，包含事件区间。此次调整不改变 Bilby PE 的 PSD 或高斯残差的非事件区间诊断。H1/L1 在同一时间偏移处合成网络 SNR，并在允许的偏移范围内取最大值。GWFAST 筛选方法保持不变，与最终匹配滤波的定义不同。频带边界使用 PyCBC 原生的左闭右开频率索引，结果可能与旧手写实现略有差别。三组 PE 使用相同先验、模板、短片段和共同频带，各组 PSD 单独估计。先验依据注入真值设定，属于已知事件的局部恢复测试。模型输出的高斯似然为探索性分析，后验覆盖率尚未校准。corner 二维轮廓为 68%/95%。
+
+**要上传服务器：** 上传整个 `population_workflow` 文件夹，工具模块现已全部放在本文件夹内，不再依赖父目录的旧流程代码。仍需保留 `scripts` 层的外部资源：
+
+- `draw_hyperparameters_LHS_v7.py`、`draw_CBC_params_diff_seconds_no_snr_cut.py` 及它们依赖的 `utils` 等模块。
+- 本地 `gwfast` 包和 `O4_mock.txt`。
+- `scripts/best.pt` 或项目根目录的 `best.pt`。
+
+Python 环境需 PyCBC，以及原有 Bilby、Dynesty、GWPy/GWF、LALSuite、PyTorch、NumPy、SciPy、Matplotlib、corner 及 GWFAST 依赖。在服务器运行流程的同一个 Python 环境安装：
+
+```bash
+python -m pip install pycbc
+```
+
+**要检查匹配滤波：** 运行 `python test_snr_utils.py`。未安装 PyCBC 时相关数值测试会跳过；正式流程会在生成数据之前明确报错，不会回退到手写算法。已有数据只需重新运行汇总脚本即可更新 SNR，无需重新生成数据或运行 PE。
+
+`gwfast_snr.py`、`inference.py`、`snr_utils.py`、`waveform_plot_utils.py`、`pe_utils.py` 和 `denoiser_model.py` 是流程内部工具，无需单独运行。`test_snr_utils.py` 是轻量数值检查，不是生成入口。

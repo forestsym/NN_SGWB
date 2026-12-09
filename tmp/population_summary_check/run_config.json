@@ -1,0 +1,1 @@
+{"settings": {"MINIMUM_FREQUENCY": 10.0, "NOISE_AMPLITUDE_FACTOR": 0.1}, "checkpoint_args": {"fmin": 20.0, "fmax": 100.0}}

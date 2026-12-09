@@ -1,0 +1,7 @@
+Population: 0; event: 5; injected events: 1
+GWFAST selection network SNR: 10.000000
+Matched-filter common band: 20--100 Hz
+original: network SNR=24.479418; lag=-0.011719 s
+manual: network SNR=232.107675; lag=+0.000000 s
+model: network SNR=232.107675; lag=+0.000000 s
+Waveform figure: D:\pyProjects\LIGO_SGWB\tmp\population_summary_check\pop00000\isolated_event\event_timeseries.png
