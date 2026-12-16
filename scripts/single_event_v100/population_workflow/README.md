@@ -2,6 +2,16 @@
 
 所有参数在代码顶部修改，无需命令行参数。
 
+若批量运行曾在模型输出后报 `Peak-search range too long`，可能是旧事件片段的采样点数为奇数。更新 `run_population_denoise.py` 和 `run_multiple_events.py`，直接重跑 `python run_multiple_events.py`：会复用已有完整数组，将旧片段末尾余量缩短一个采样点并同步已有短 GWF/元数据，再继续分析，不重新运行已保存的模型推理。新生成的片段会自动保证偶数长度。
+
+**要按正常流程测试指定数量的不同事件：** 运行 `python run_multiple_events.py`。顶部 `TARGET_EVENTS = 3` 为默认目标数量，可自行修改。每次使用不同的超参数、CBC 和噪声种子独立采样一个种群，选择其中孤立且满足 `9 < GWFAST 网络 SNR < 12` 的最高 SNR 事件；无候选则继续下一次采样，直到找够数量或达到 `MAX_ATTEMPTS`。检查所选事件的物理参数不重复（不仅仅是发生时刻不同）。全部 SNR<12 的事件仍注入完整 2048 秒序列送入模型，每个目标事件都执行原来的截取、两张波形图、三组 SNR、高斯残差和三组 Bilby 参数估计。默认 `RUN_PARAMETER_ESTIMATION=True`，只需数据和诊断时可设为 False。
+
+输出在本目录 `runs/multiple_isolated_events/attemptXXXXX/pop00000/`，每个事件的图和分析在其 `isolated_event/` 中；批次根目录的 `events_summary.csv` 汇总参数与三组网络 SNR，`progress.json` 记录完成数量和各事件路径。保留完整数组，不影响原先单事件结果。中断后运行同一命令，复用已保存数据及原 PE 续跑机制；生成配置改变时请换 `OUTPUT_ROOT`。顶部三个种子不变时重复运行仍可复现；改种子并换输出目录可找新一批事件。此入口每次以一组新超参数尝试，与 `run_all.py` 一次 LHS 采样多组的顺序不同，不保证第一例与原单事件相同。
+
+两张波形图中的手动对照已恢复为 `信号 + 0.1 × 原始噪声`，由 `summarize_population_denoise.py` 的 `MANUAL_PLOT_NOISE_FACTOR` 控制，并恢复显示原有 0.1 噪声对应的 SNR 标签。SNR 计算、残差诊断、GWF/NPZ 数据和 Bilby 参数估计不变。复用已有数据运行 `python replot_waveforms.py` 即可更新两图。
+
+**要只重画事件波形和完整 2048 秒波形图：** 运行 `python replot_waveforms.py`；多个种群时先设置顶部 `POPULATION_DIR`。需已有 `full_frame.npz` 和 `isolated_event/summary.json`；不重新运行模型、SNR 或 Bilby。四行事件图使用纯事件决定的共同横轴，模型行叠加红色加粗虚线纯事件；每行 H1/L1 纵轴统一。完整帧的模型行采用两探测器共同的绝对幅度 99.9 分位数乘 1.2 作为显示限值，超范围峰值用红三角标记，标注超范围样本数；原数组不改动。可在 `summarize_population_denoise.py` 顶部将 `FULL_FRAME_MODEL_PERCENTILE` 设为 100 恢复全部峰值范围。
+
 **要独立测试 50 个事件的三组 SNR：** 运行 `python run_50_event_snrs.py`。每次用新的超参数、CBC 和噪声种子采样一个种群，只注入 GWFAST 网络 SNR≤12 的事件，从中随机选一个事件；没有 SNR 下限，也不要求孤立。累计 50 个来自不同种群的事件。匹配滤波使用单独保存的选中事件波形，避免模板混入重叠的其他事件；待测数据仍保留整个种群，重叠会影响实际 SNR。三组通过 PyCBC 和各组完整 2048 秒 PSD 计算网络 SNR，不做 Bilby 参数估计。中断后运行同一命令即可续跑，已完成事件不再生成。
 
 输出在本文件夹 `runs/batch_50_event_snrs_le12_short_event/`（与旧的整段匹配滤波结果分开）：`snr_results.csv` 保存三组 SNR、比值和每个事件参数；`snr_results.json` 另含种群超参数与详细记录；`snr_ratios.png/pdf` 横轴为事件编号，纵轴为手动/原始及模型/原始的 SNR 比值，虚线为 1。`progress.json` 记录完成数量。最大尝试次数、目标事件数量与种子在脚本顶部修改。默认 `KEEP_FULL_FRAMES=False`，每个事件成功记录后仅删除本批次的完整数组，以免 50 个长序列占用大量磁盘；改为 True 可保留。原先 `runs/multi_event_isolated/` 的数据不受影响。

@@ -75,6 +75,51 @@ def physical_interval(p):
             int(np.ceil((tc + post + .05) * FS)))
 
 
+def even_crop(start, end, physical_end):
+    """Trim at most one padding sample; never trim physical waveform support."""
+    if (end - start) % 2:
+        if end - 1 < physical_end:
+            raise ValueError('Cannot make crop even without trimming physical signal')
+        end -= 1
+    return start, end
+
+
+def repair_saved_crop(folder):
+    """Repair legacy odd crops using saved arrays, without generation/inference."""
+    folder = Path(folder)
+    out = folder / 'isolated_event'
+    path = out / 'event_metadata.json'
+    meta = json.loads(path.read_text(encoding='utf-8'))
+    start, end = map(int, meta['parent_sample_bounds'])
+    if (end - start) % 2 == 0:
+        return
+    if (out / 'summary.json').exists() or (out / 'bilby_pe').exists():
+        raise ValueError('Odd crop already has analysis results; preserve them before repairing')
+    records = json.loads((folder / 'event_selection.json').read_text(encoding='utf-8'))
+    chosen = next(r for r in records if r['event_index'] == meta['event_index'])
+    start, new_end = even_crop(start, end, int(chosen['physical_sample_bounds'][1]))
+    from gwpy.timeseries import TimeSeries
+    cfg = json.loads((folder.parent / 'run_config.json').read_text(encoding='utf-8'))
+    factor = float(cfg['settings']['NOISE_AMPLITUDE_FACTOR'])
+    with np.load(folder / 'full_frame.npz', allow_pickle=False) as z:
+        fs, epoch = float(z['sampling_frequency']), float(z['start_time'])
+        for name in ('original', 'manual', 'model'):
+            if name == 'manual':
+                values = z['total_signal'][:, start:new_end] + factor * z['noise'][:, start:new_end]
+            else:
+                values = z['original' if name == 'original' else 'denoised'][:, start:new_end]
+            for i, detector in enumerate(('H1', 'L1')):
+                gwf = out / f'{detector}-{name}.gwf'
+                if gwf.exists():
+                    TimeSeries(values[i], sample_rate=fs, t0=epoch + start/fs,
+                               channel=f'{detector}:TEST_INJ', unit='strain').write(
+                                   str(gwf), format='gwf', overwrite=True)
+    meta.update(parent_sample_bounds=[start, new_end], duration=(new_end-start)/fs,
+                crop_alignment_note='Removed one trailing padding sample for even-length FFT')
+    write_json(path, meta)
+    print(f'Repaired saved crop: {end-start} -> {new_end-start} samples; full frame/model unchanged.', flush=True)
+
+
 def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only=False):
     from snr_utils import require_pycbc
     require_pycbc()
@@ -155,6 +200,8 @@ def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only
                 continue
             lo, hi = intervals[i]
             crop = (lo - pad, hi + pad)
+            if not batch_snr_ceiling_only:
+                crop = even_crop(*crop, hi)
             within_frame = 0 <= crop[0] < crop[1] <= n
             no_overlap = isolated(crop, injected_intervals, injected_positions[i])
             eligible = within_frame and no_overlap
