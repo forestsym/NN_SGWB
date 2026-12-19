@@ -25,7 +25,36 @@ def find_population(root=RUN_ROOT):
     return folders[0]
 
 
-def run(folder):
+def selected_pure_signal(archive, meta, records):
+    """Recover the saved selected waveform without regenerating an injection."""
+    total = archive['total_signal']
+    start, end = map(int, meta['parent_sample_bounds'])
+    if total.ndim != 2 or total.shape[0] != 2 or not 0 <= start < end <= total.shape[1]:
+        raise ValueError('Invalid saved signal shape or event bounds')
+    if (end-start) % 2:
+        raise ValueError('Saved event crop has odd length; repair it before PE')
+    if 'selected_signal' in archive:
+        signal = np.asarray(archive['selected_signal'], dtype=float)
+    else:
+        chosen = next(r for r in records if r['event_index'] == meta['event_index'])
+        lo, hi = map(int, chosen['physical_sample_bounds'])
+        if not start <= lo < hi <= end:
+            raise ValueError('Selected physical waveform is not contained in the event crop')
+        for record in records:
+            if record.get('injected') and record['event_index'] != meta['event_index']:
+                a, b = record['physical_sample_bounds']
+                if a < end and b > start:
+                    raise ValueError('Other event overlaps crop; cannot recover pure selected signal from total_signal')
+        signal = np.zeros_like(total, dtype=float)
+        signal[:, lo:hi] = total[:, lo:hi]
+    if signal.shape != total.shape or not np.isfinite(signal).all():
+        raise ValueError('Invalid saved selected waveform')
+    if not np.any(signal[:, start:end]):
+        raise ValueError('Selected pure signal is zero')
+    return signal
+
+
+def run(folder, pure_signal=False):
     import matplotlib
     matplotlib.use('Agg')
     import bilby
@@ -42,9 +71,15 @@ def run(folder):
     with np.load(folder / 'full_frame.npz', allow_pickle=False) as archive:
         fs, epoch = float(archive['sampling_frequency']), float(archive['start_time'])
         total = archive['total_signal']
-        factor = float(cfg['settings']['NOISE_AMPLITUDE_FACTOR'])
-        cases = {'original': archive['original'], 'manual': total + factor * archive['noise'],
-                 'model': archive['denoised']}
+        if pure_signal:
+            cases = {'pure_signal': selected_pure_signal(archive, meta, records)}
+            original_for_psd = archive['original']
+            if original_for_psd.shape != total.shape or not np.isfinite(original_for_psd).all():
+                raise ValueError('Invalid saved original data for PSD estimation')
+        else:
+            factor = float(cfg['settings']['NOISE_AMPLITUDE_FACTOR'])
+            cases = {'original': archive['original'], 'manual': total + factor * archive['noise'],
+                     'model': archive['denoised']}
     start, end = map(int, meta['parent_sample_bounds'])
     n = total.shape[1]
     if not 0 <= start < end <= n:
@@ -71,7 +106,8 @@ def run(folder):
         ifos = bilby.gw.detector.InterferometerList(['H1', 'L1'])
         psds = {}
         for i, ifo in enumerate(ifos):
-            pf, psd, count = mf.estimate_psd(values[i], fs, regions)
+            psd_data = original_for_psd[i] if pure_signal else values[i]
+            pf, psd, count = mf.estimate_psd(psd_data, fs, regions)
             ifo.minimum_frequency, ifo.maximum_frequency = fmin, fmax
             ifo.power_spectral_density = bilby.gw.detector.PowerSpectralDensity(
                 frequency_array=pf, psd_array=psd)
@@ -89,7 +125,14 @@ def run(folder):
         run_settings = dict(case=name, data_sha256=fingerprint.hexdigest(), config=config,
             truth=truth, priors={k:str(v) for k,v in priors.items()}, nlive=NLIVE,dlogz=DLOGZ,
             npool=NPOOL, walks=WALKS,seed=SEED, bilby_version=bilby.__version__,
-            note='Truth-informed local recovery. Model-output Gaussian likelihood uses empirical off-source PSD; posterior coverage is not calibrated.')
+            note=('Zero-noise recovery of saved pure selected signal, weighted by original-data off-source PSD. '
+                  'Same local truth-informed priors as three-case recovery; no new injection or noise added.'
+                  if pure_signal else
+                  'Truth-informed local recovery. Model-output Gaussian likelihood uses empirical off-source PSD; posterior coverage is not calibrated.'))
+        if pure_signal:
+            run_settings.update(parent_sample_bounds=[start, end],
+                                psd_source='original full-frame data, excluding all injected events and margins',
+                                psd_sample_regions=regions)
         saved = out / 'pe_settings.json'
         if saved.exists() and json.loads(saved.read_text(encoding='utf-8')) != run_settings:
             raise ValueError(f'PE settings/data changed: choose a new PE output directory: {out}')
@@ -117,8 +160,9 @@ def run(folder):
                              for k in recovery.CORNER_PARAMETERS}
         (out/'posterior_summary.json').write_text(json.dumps(posterior_summary,indent=2),encoding='utf-8')
         statuses[name] = dict(output=str(out), complete=True)
-        (root/'three_case_summary.json').write_text(json.dumps(statuses,indent=2),encoding='utf-8')
-    print(f'All three PE cases complete: {root}',flush=True)
+        summary_name = 'pure_signal_summary.json' if pure_signal else 'three_case_summary.json'
+        (root/summary_name).write_text(json.dumps(statuses,indent=2),encoding='utf-8')
+    print(f'{"Pure-signal PE" if pure_signal else "All three PE cases"} complete: {root}',flush=True)
     return root
 
 

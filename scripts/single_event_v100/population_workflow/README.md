@@ -2,6 +2,8 @@
 
 所有参数在代码顶部修改，无需命令行参数。
 
+**要对已生成的单事件纯信号做 Bilby 参数估计：** 运行 `python run_pure_signal_pe.py`。默认从 `runs/multi_event_isolated/` 自动找唯一的已有种群，多组时在顶部设置 `POPULATION_DIR`（例如 `RUN_ROOT / 'pop00002'`）；也支持指定批量结果的 `attemptXXXXX/pop00000`。需要已有 `full_frame.npz`、事件元数据、事件列表，以及种群父目录的 `run_config.json` 和 `noise_asd.txt`。从已有信号数组取出选中事件，使用原来的短片段边界，不加入噪声、不运行模型、不重新生成波形数据。若无单独保存的选中波形，必须通过孤立检查才能从总信号中提取。似然的 PSD 沿用原始数据非事件区间的估计方式（排除所有注入事件及余量），不能从纯信号估计 PSD；这是以原噪声灵敏度加权的零噪声参数恢复，后验宽度仍依赖 PSD。先验、频带和波形模型与三组 PE 一致。输出单独保存到所选种群的 `isolated_event/bilby_pe/pure_signal/`，含 `posterior_samples.csv`、Bilby 结果、`corner.png/pdf`（68% 和 95% 二维等高线）、PSD 和运行设置，原三组结果不覆盖。服务器需上传新增的 `run_pure_signal_pe.py` 和更新的 `run_three_case_pe.py`。
+
 若批量运行曾在模型输出后报 `Peak-search range too long`，可能是旧事件片段的采样点数为奇数。更新 `run_population_denoise.py` 和 `run_multiple_events.py`，直接重跑 `python run_multiple_events.py`：会复用已有完整数组，将旧片段末尾余量缩短一个采样点并同步已有短 GWF/元数据，再继续分析，不重新运行已保存的模型推理。新生成的片段会自动保证偶数长度。
 
 **要按正常流程测试指定数量的不同事件：** 运行 `python run_multiple_events.py`。顶部 `TARGET_EVENTS = 3` 为默认目标数量，可自行修改。每次使用不同的超参数、CBC 和噪声种子独立采样一个种群，选择其中孤立且满足 `9 < GWFAST 网络 SNR < 12` 的最高 SNR 事件；无候选则继续下一次采样，直到找够数量或达到 `MAX_ATTEMPTS`。检查所选事件的物理参数不重复（不仅仅是发生时刻不同）。全部 SNR<12 的事件仍注入完整 2048 秒序列送入模型，每个目标事件都执行原来的截取、两张波形图、三组 SNR、高斯残差和三组 Bilby 参数估计。默认 `RUN_PARAMETER_ESTIMATION=True`，只需数据和诊断时可设为 False。
