@@ -6,13 +6,14 @@ import json
 
 # 修改这里后直接运行，不需要命令行参数。
 HERE = Path(__file__).resolve().parent
-OUTPUT_ROOT = HERE / 'runs' / 'multiple_isolated_events'
+OUTPUT_ROOT = HERE / 'runs' / 'multiple_isolated_events_model_band'
 TARGET_EVENTS = 3
 MAX_ATTEMPTS = 200  # 每次尝试独立采样一组超参数和 CBC 种群。
 HYPER_SEED = 42
 CBC_SEED = 3333
 NOISE_SEED = 42
-RUN_PARAMETER_ESTIMATION = True  # 每个事件分别跑 original/manual/model 三组 PE。
+RUN_PARAMETER_ESTIMATION = True  # 每个事件做参数估计；手动组由下方开关控制。
+RUN_MANUAL_PE = False  # 默认只跑 original/model；SNR、画图仍包含 manual。
 NLIVE = 500
 DLOGZ = 0.5
 NPOOL = 4
@@ -64,7 +65,7 @@ def main():
                     selection='one strongest isolated event with 9 < SNR < 12 per fresh population',
                     generator={key: str(getattr(generate, key)) for key in
                                ('FS', 'DURATION', 'START_TIME', 'R0', 'MINIMUM_FREQUENCY',
-                                'REFERENCE_FREQUENCY', 'MIN_NETWORK_SNR', 'MAX_INJECTION_SNR',
+                                'REFERENCE_FREQUENCY', 'MAXIMUM_FREQUENCY', 'MIN_NETWORK_SNR', 'MAX_INJECTION_SNR',
                                 'PADDING_SECONDS', 'NOISE_AMPLITUDE_FACTOR',
                                 'WAVEFORM_APPROXIMANT', 'ASD_FILE', 'CHECKPOINT')})
     config_path = OUTPUT_ROOT / 'batch_config.json'
@@ -112,11 +113,12 @@ def main():
             seen.add(identity)
             if RUN_PARAMETER_ESTIMATION:
                 # 复用原 PE 的结果检查和 Dynesty checkpoint 续跑逻辑。
-                pe.run(folder)
+                pe.run(folder, run_manual_pe=RUN_MANUAL_PE)
             results.append(dict(attempt=attempt, folder=str(folder.resolve()),
                                 hyper_seed=HYPER_SEED+attempt, cbc_seed=CBC_SEED+attempt,
                                 noise_seed=NOISE_SEED+attempt,
-                                parameter_estimation_requested=RUN_PARAMETER_ESTIMATION))
+                                parameter_estimation_requested=RUN_PARAMETER_ESTIMATION,
+                                manual_parameter_estimation_requested=RUN_PARAMETER_ESTIMATION and RUN_MANUAL_PE))
             export_results(results)
             print(f'Completed event {len(results)}/{TARGET_EVENTS}: {folder}', flush=True)
             if len(results) >= TARGET_EVENTS:

@@ -7,7 +7,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-RUN_ROOT = HERE / 'runs' / 'multi_event_isolated'
+RUN_ROOT = HERE / 'runs' / 'multi_event_isolated_model_band'
 POPULATION_DIR = None  # 已有结果可直接指定 popXXXXX 路径。
 NLIVE = 500
 DLOGZ = 0.5
@@ -15,6 +15,7 @@ NPOOL = 4
 WALKS = 25
 SEED = 20261122
 RESUME = True
+RUN_MANUAL_PE = False  # True 才运行手动降噪 PE；不影响手动数据的 SNR 和画图。
 
 
 def find_population(root=RUN_ROOT):
@@ -54,13 +55,15 @@ def selected_pure_signal(archive, meta, records):
     return signal
 
 
-def run(folder, pure_signal=False):
+def run(folder, pure_signal=False, run_manual_pe=None):
     import matplotlib
     matplotlib.use('Agg')
     import bilby
     import pe_utils as recovery
     import snr_utils as mf
     from summarize_population_denoise import noise_regions
+    if run_manual_pe is None:
+        run_manual_pe = RUN_MANUAL_PE
     folder = Path(folder).resolve()
     if NPOOL < 1 or NLIVE < 100 or DLOGZ <= 0:
         raise ValueError('Require NPOOL>=1, NLIVE>=100 and DLOGZ>0')
@@ -78,8 +81,10 @@ def run(folder, pure_signal=False):
                 raise ValueError('Invalid saved original data for PSD estimation')
         else:
             factor = float(cfg['settings']['NOISE_AMPLITUDE_FACTOR'])
-            cases = {'original': archive['original'], 'manual': total + factor * archive['noise'],
-                     'model': archive['denoised']}
+            cases = {'original': archive['original']}
+            if run_manual_pe:
+                cases['manual'] = total + factor * archive['noise']
+            cases['model'] = archive['denoised']
     start, end = map(int, meta['parent_sample_bounds'])
     n = total.shape[1]
     if not 0 <= start < end <= n:
@@ -97,6 +102,9 @@ def run(folder, pure_signal=False):
     # Check the SAME prior against the SAME segment before starting any sampler.
     recovery.check_duration(recovery.build_priors(bilby, truth), config)
     statuses = {}
+    if not pure_signal and not run_manual_pe:
+        statuses['manual'] = dict(skipped=True, reason='RUN_MANUAL_PE=False; existing manual results preserved')
+        print('Skipping manual-noise PE (RUN_MANUAL_PE=False); existing manual results preserved.', flush=True)
     root = folder / 'isolated_event' / 'bilby_pe'
     root.mkdir(exist_ok=True)
     for name, values in cases.items():
@@ -117,7 +125,7 @@ def run(folder, pure_signal=False):
         waveform = bilby.gw.WaveformGenerator(duration=config['duration'], sampling_frequency=fs,
             start_time=config['start_time'], frequency_domain_source_model=bilby.gw.source.lal_binary_black_hole,
             parameter_conversion=bilby.gw.conversion.convert_to_lal_binary_black_hole_parameters,
-            waveform_arguments={k:config[k] for k in ['minimum_frequency','reference_frequency','waveform_approximant']})
+            waveform_arguments={k:config[k] for k in ['minimum_frequency','maximum_frequency','reference_frequency','waveform_approximant']})
         fingerprint = hashlib.sha256()
         for i in range(2):
             fingerprint.update(np.ascontiguousarray(values[i,start:end]).tobytes())
@@ -162,7 +170,7 @@ def run(folder, pure_signal=False):
         statuses[name] = dict(output=str(out), complete=True)
         summary_name = 'pure_signal_summary.json' if pure_signal else 'three_case_summary.json'
         (root/summary_name).write_text(json.dumps(statuses,indent=2),encoding='utf-8')
-    print(f'{"Pure-signal PE" if pure_signal else "All three PE cases"} complete: {root}',flush=True)
+    print(f'PE complete ({", ".join(cases)}): {root}',flush=True)
     return root
 
 

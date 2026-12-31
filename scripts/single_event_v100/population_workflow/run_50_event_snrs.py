@@ -1,4 +1,4 @@
-"""Fresh populations -> 50 events with GWFAST SNR <= 12 -> three PyCBC SNRs."""
+"""Fresh populations -> 50 events with 9 < GWFAST SNR < 12 -> three PyCBC SNRs."""
 from pathlib import Path
 import csv
 import json
@@ -7,13 +7,15 @@ import numpy as np
 
 # 修改这里后直接运行。原来的单次流程及结果不变。
 HERE = Path(__file__).resolve().parent
-OUTPUT_ROOT = HERE / 'runs' / 'batch_50_event_snrs_le12_short_event'
+OUTPUT_ROOT = HERE / 'runs' / 'batch_50_event_snrs_gt9_lt12_short_event_model_band'
 TARGET_EVENTS = 50
 MAX_ATTEMPTS = 1000  # 每次尝试重新采样一组种群超参数；无合格事件则继续。
 HYPER_SEED = 904200
 CBC_SEED = 913300
 NOISE_SEED = 924200
 MAX_INJECTION_SNR = 12.0
+MIN_SELECTION_SNR = 9.0  # 目标事件严格大于此值。
+MAX_SELECTION_SNR = 12.0  # 目标事件严格小于此值；不增加孤立条件。
 NOISE_AMPLITUDE_FACTOR = 0.1
 PEAK_SEARCH_SECONDS = 0.1
 PSD_FFT_SECONDS = 8.0
@@ -155,17 +157,19 @@ def main():
     snr_utils.require_pycbc()
     if not 1 <= TARGET_EVENTS <= MAX_ATTEMPTS:
         raise ValueError('Require 1 <= TARGET_EVENTS <= MAX_ATTEMPTS')
-    if not np.isfinite(MAX_INJECTION_SNR) or MAX_INJECTION_SNR <= 0:
-        raise ValueError('Invalid GWFAST SNR ceiling')
+    if (not np.isfinite([MIN_SELECTION_SNR, MAX_SELECTION_SNR, MAX_INJECTION_SNR]).all()
+            or not 0 <= MIN_SELECTION_SNR < MAX_SELECTION_SNR <= MAX_INJECTION_SNR):
+        raise ValueError('Require 0 <= MIN_SELECTION_SNR < MAX_SELECTION_SNR <= MAX_INJECTION_SNR')
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     manifest = dict(hyper_seed=HYPER_SEED, cbc_seed=CBC_SEED, noise_seed=NOISE_SEED,
-        selection_policy='random event, SNR <= ceiling, no minimum or isolation requirement',
+        selection_policy='random event, strict selection SNR range, no isolation requirement',
+        selection_min_exclusive=MIN_SELECTION_SNR, selection_max_exclusive=MAX_SELECTION_SNR,
         injection_max_inclusive=MAX_INJECTION_SNR,
         manual_noise_factor=NOISE_AMPLITUDE_FACTOR, peak_search_seconds=PEAK_SEARCH_SECONDS,
         psd_fft_seconds=PSD_FFT_SECONDS, psd_scope='full_frame',
         matched_filter_scope='selected_event_crop',
         generator={k: str(getattr(generate,k)) for k in ('FS','DURATION','START_TIME','R0',
-            'MINIMUM_FREQUENCY','REFERENCE_FREQUENCY','WAVEFORM_APPROXIMANT','PADDING_SECONDS',
+            'MINIMUM_FREQUENCY','MAXIMUM_FREQUENCY','REFERENCE_FREQUENCY','WAVEFORM_APPROXIMANT','PADDING_SECONDS',
             'ASD_FILE','CHECKPOINT')})
     config = OUTPUT_ROOT / 'batch_config.json'
     if config.exists() and json.loads(config.read_text(encoding='utf-8')) != manifest:
@@ -204,10 +208,13 @@ def main():
                         root.rename(root.with_name(root.name+'_incomplete_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f')))
                     print(f'Attempt {attempt+1}/{MAX_ATTEMPTS}; completed {len(results)}/{TARGET_EVENTS}', flush=True)
                     folder = generate.main(summarize_callback=measure, save_short_frames=False,
-                                           batch_snr_ceiling_only=True)
+                                           batch_snr_ceiling_only=True,
+                                           batch_selection_snr_range=(MIN_SELECTION_SNR, MAX_SELECTION_SNR))
                     if folder is None:
                         continue
                     result = json.loads(saved.read_text(encoding='utf-8'))
+            if not MIN_SELECTION_SNR < result['selection_snr_gwfast'] < MAX_SELECTION_SNR:
+                raise ValueError(f'Saved event outside strict selection range: {saved}; use a new OUTPUT_ROOT')
             result['attempt'] = attempt
             results.append(result)
             export_results(results)

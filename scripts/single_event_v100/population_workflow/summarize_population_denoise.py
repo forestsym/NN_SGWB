@@ -7,7 +7,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # 直接运行时修改这里。None 自动选择 RUN_ROOT 内唯一已完成推理的种群。
-RUN_ROOT = Path(__file__).resolve().parent / 'runs' / 'multi_event_isolated'
+RUN_ROOT = Path(__file__).resolve().parent / 'runs' / 'multi_event_isolated_model_band'
 POPULATION_DIR = None
 NOISE_AMPLITUDE_FACTOR = 0.1  # 优先读取本次 run_config.json 的实际配置。
 PSD_PADDING_SECONDS = 4.0
@@ -15,7 +15,7 @@ PSD_FFT_SECONDS = 8.0
 PEAK_SEARCH_SECONDS = 0.1
 FULL_FRAME_PLOT_BINS = 4000  # 每箱保留最小/最大值，避免抽点漏掉短事件。
 FULL_FRAME_MODEL_PERCENTILE = 99.9  # 模型全段图按绝对幅度分位数缩放；超出峰值用三角标出。
-MANUAL_PLOT_NOISE_FACTOR = 0.1  # 仅两张波形图使用；不改变 SNR、残差、PE 或保存数据。
+MANUAL_PLOT_NOISE_FACTOR = 0.7  # 仅事件图第3行及第4行参考曲线；不改变分析数据或完整帧图。
 
 
 def read_json(path):
@@ -41,11 +41,12 @@ def noise_regions(n, fs, intervals, padding=PSD_PADDING_SECONDS):
     return regions
 
 
-def waveform_plot_cases(total, noise, cases):
+def waveform_plot_cases(total, noise, cases, factor=None):
     """Create a display-only manual comparison, preserving all analysis arrays."""
-    if not np.isfinite(MANUAL_PLOT_NOISE_FACTOR) or not 0 < MANUAL_PLOT_NOISE_FACTOR <= 1:
+    factor = MANUAL_PLOT_NOISE_FACTOR if factor is None else factor
+    if not np.isfinite(factor) or not 0 < factor <= 1:
         raise ValueError('Require 0 < MANUAL_PLOT_NOISE_FACTOR <= 1')
-    return dict(cases, manual=total + MANUAL_PLOT_NOISE_FACTOR * noise)
+    return dict(cases, manual=total + factor * noise)
 
 
 def plot_waveforms(signal, cases, fs, epoch, start, end, tc, band, out, rows):
@@ -60,22 +61,25 @@ def plot_waveforms(signal, cases, fs, epoch, start, end, tc, band, out, rows):
               ('model', cases['model'], 'Model output')]
     fig, axes = plt.subplots(4, 2, figsize=(14, 12), sharex=True, sharey='row')
     pure = [bandpass(signal[i], fs, *band)[start:end] for i in range(2)]
+    manual = [bandpass(cases['manual'][i], fs, *band)[start:end] for i in range(2)]
     bounds = [display_bounds(v, fs, (0, len(v))) for v in pure]
     lo, hi = min(a for a, b in bounds), max(b for a, b in bounds)
     times = epoch + (start + np.arange(lo, hi)) / fs - tc
     colors = ['#d62728', '#a35d24', '#8356a8', '#23856b']
     for row, (name, values, title) in enumerate(groups):
         for detector in range(2):
-            trace = pure[detector] if name == 'signal' else bandpass(values[detector], fs, *band)[start:end]
+            trace = (pure[detector] if name == 'signal' else manual[detector] if name == 'manual'
+                     else bandpass(values[detector], fs, *band)[start:end])
             ax = axes[row, detector]
             ax.plot(times, trace[lo:hi], lw=.75, color=colors[row],
                     label='Model output' if name == 'model' else None, zorder=3)
             if name == 'model':
-                ax.plot(times, pure[detector][lo:hi], lw=1.6, ls='--',
-                        color=colors[0], label='Pure selected signal', zorder=2)
+                ax.plot(times, manual[detector][lo:hi], lw=1.0, ls='--',
+                        color=colors[0], label=f'Signal + {MANUAL_PLOT_NOISE_FACTOR:g} noise',
+                        alpha=.75, zorder=2)
                 ax.legend(fontsize=8, loc='upper right')
             ax.axvline(0, color='black', ls=':', lw=.8)
-            label = title if name == 'signal' else f'{title}; network SNR={row_scores[name]:.3f}'
+            label = title if name in ('signal', 'manual') else f'{title}; network SNR={row_scores[name]:.3f}'
             ax.set_title(f'{["H1", "L1"][detector]}: {label}', fontsize=10)
             ax.set_xlabel('Time relative to geocentric coalescence [s]')
             ax.set_ylabel('Strain')
@@ -255,8 +259,8 @@ def summarize(folder):
     plot_cases = waveform_plot_cases(total, noise, cases)
     plot_waveforms(signal, plot_cases, fs, epoch, start, end,
                    meta['injection_parameters']['geocent_time'], band, out, rows)
-    plot_full_frame(plot_cases, fs, epoch, meta['injection_parameters']['geocent_time'],
-                    out, MANUAL_PLOT_NOISE_FACTOR)
+    plot_full_frame(cases, fs, epoch, meta['injection_parameters']['geocent_time'],
+                    out, factor)
     del plot_cases
     report['manual_waveform_plot_noise_factor'] = MANUAL_PLOT_NOISE_FACTOR
     residual_dir = make_residual_plots(folder)

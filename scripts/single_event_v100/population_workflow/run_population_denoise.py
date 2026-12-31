@@ -8,7 +8,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 PARENT = HERE.parent
 SCRIPTS = PARENT.parent
-RUN_ROOT = HERE / 'runs' / 'multi_event_isolated'
+RUN_ROOT = HERE / 'runs' / 'multi_event_isolated_model_band'
 MAX_POPULATIONS = 20
 HYPER_SEED = 42
 CBC_SEED = 3333
@@ -17,7 +17,8 @@ R0 = 320.0
 FS = 2048.0
 DURATION = 2048.0
 START_TIME = 0.0
-MINIMUM_FREQUENCY = 10.0
+MINIMUM_FREQUENCY = 20.0  # 运行时以checkpoint的fmin覆盖；也是批次配置的默认值。
+MAXIMUM_FREQUENCY = 512.0  # 运行时以checkpoint的fmax覆盖。
 REFERENCE_FREQUENCY = 25.0
 MIN_NETWORK_SNR = 9.0  # 被选中事件的 GWFAST 网络 SNR 严格大于此值。
 MAX_INJECTION_SNR = 12.0  # 仅注入 GWFAST 网络 SNR 严格小于此值的事件。
@@ -120,7 +121,9 @@ def repair_saved_crop(folder):
     print(f'Repaired saved crop: {end-start} -> {new_end-start} samples; full frame/model unchanged.', flush=True)
 
 
-def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only=False):
+def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only=False,
+         batch_selection_snr_range=None):
+    global MINIMUM_FREQUENCY, MAXIMUM_FREQUENCY
     from snr_utils import require_pycbc
     require_pycbc()
     import os
@@ -139,24 +142,46 @@ def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only
         raise ValueError('Invalid search settings')
     if RUN_ROOT.exists():
         raise FileExistsError(f'Use a new RUN_ROOT: {RUN_ROOT}')
+    if batch_selection_snr_range is not None:
+        lower, upper = batch_selection_snr_range
+        if not batch_snr_ceiling_only or not np.isfinite([lower, upper]).all() or not 0 <= lower < upper <= MAX_INJECTION_SNR:
+            raise ValueError('Invalid strict batch selection SNR range')
     ckpt = torch.load(str(CHECKPOINT), map_location='cpu', weights_only=True)
-    args = ckpt['args']
+    training_args = dict(ckpt['args'])
+    args = dict(training_args)
+    MINIMUM_FREQUENCY = float(args['fmin'])
+    MAXIMUM_FREQUENCY = float(args['fmax'])
+    print(f'Runtime band: {MINIMUM_FREQUENCY:g}--{MAXIMUM_FREQUENCY:g} Hz; '
+          f'checkpoint training band: {training_args["fmin"]}--{training_args["fmax"]} Hz. '
+          'Checkpoint weights are unchanged.', flush=True)
     if args['fs'] != FS or args['segment_sec'] != DURATION:
         raise ValueError('Checkpoint sampling frequency/duration mismatch')
     asd = np.loadtxt(ASD_FILE)
     if (asd.ndim != 2 or asd.shape[1] != 2 or not np.isfinite(asd).all()
             or np.any(np.diff(asd[:, 0]) <= 0) or np.any(asd[:, 1] <= 0)):
         raise ValueError('Invalid ASD')
+    if not 0 < MINIMUM_FREQUENCY < MAXIMUM_FREQUENCY <= FS/2:
+        raise ValueError('Invalid runtime frequency band')
+    snr_fmin = max(MINIMUM_FREQUENCY, float(asd[0, 0]))
+    snr_fmax = min(MAXIMUM_FREQUENCY, float(asd[-1, 0]))
+    if snr_fmin >= snr_fmax:
+        raise ValueError('ASD does not overlap runtime frequency band')
+    print(f'ASD-supported SNR/PE band: {snr_fmin:g}--{snr_fmax:g} Hz; no ASD extrapolation.', flush=True)
     RUN_ROOT.mkdir(parents=True)
     np.savetxt(RUN_ROOT / 'noise_asd.txt', asd)
     ceiling_operator = '<=' if batch_snr_ceiling_only else '<'
     write_json(RUN_ROOT / 'run_config.json', dict(
         settings={k: v for k, v in globals().items() if k.isupper() and isinstance(v, (str, int, float))},
         checkpoint=str(CHECKPOINT.resolve()), checkpoint_args=args,
+        checkpoint_training_args=training_args,
+        asd_supported_band_hz=[snr_fmin, snr_fmax],
         isolation=('Not required; selected-event template is stored separately' if batch_snr_ceiling_only
                    else 'LAL duration bounds, 10% inspiral margin, 50ms delay margin; padded crop disjoint from all other bounds'),
-        selection_policy=('Random event with GWFAST SNR <= ceiling, no lower bound or isolation condition'
+        selection_policy=(f'Random event with strict GWFAST SNR range {batch_selection_snr_range}; no isolation condition'
+                          if batch_selection_snr_range is not None else
+                          'Random event with GWFAST SNR <= ceiling, no lower bound or isolation condition'
                           if batch_snr_ceiling_only else 'Strongest isolated event above minimum and below ceiling'),
+        batch_selection_snr_range_exclusive=batch_selection_snr_range,
         note=f'Finite physical support removes circular FFT wrap/tails; injected events satisfy GWFAST SNR {ceiling_operator} MAX_INJECTION_SNR.'))
     hyper_path = RUN_ROOT / 'hyperparameters.npz'
     lhs.save_joint_hyperparameters(hyper_path, n_samples=MAX_POPULATIONS, seed=HYPER_SEED)
@@ -164,7 +189,7 @@ def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only
     select.MINIMUM_FREQUENCY = MINIMUM_FREQUENCY
     select.REFERENCE_FREQUENCY = REFERENCE_FREQUENCY
     select.WAVEFORM_APPROXIMANT = WAVEFORM_APPROXIMANT
-    network = select.build_snr_network(max(MINIMUM_FREQUENCY, asd[0, 0]), min(FS / 2, asd[-1, 0]))
+    network = select.build_snr_network(snr_fmin, snr_fmax)
     device = torch.device(('cuda' if torch.cuda.is_available() else 'cpu') if DEVICE == 'auto' else DEVICE)
     n, pad = round(FS * DURATION), int(np.ceil(PADDING_SECONDS * FS))
     with np.load(hyper_path, allow_pickle=False) as data:
@@ -210,6 +235,18 @@ def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only
                                 selection_snr_gwfast=score))
             if batch_snr_ceiling_only:
                 clipped_crop = (max(0, crop[0]), min(n, crop[1]))
+                if batch_selection_snr_range is not None:
+                    lower, upper = batch_selection_snr_range
+                    if not lower < score < upper:
+                        continue
+                    # New strict-range batch uses even FFT crops, retaining physical support.
+                    if (clipped_crop[1] - clipped_crop[0]) % 2:
+                        if clipped_crop[1] - 1 >= hi:
+                            clipped_crop = (clipped_crop[0], clipped_crop[1] - 1)
+                        elif clipped_crop[0] + 1 <= lo:
+                            clipped_crop = (clipped_crop[0] + 1, clipped_crop[1])
+                        else:
+                            continue
                 if clipped_crop[0] < clipped_crop[1]:
                     candidates.append((score, i, clipped_crop))
             elif eligible and score > MIN_NETWORK_SNR:
@@ -228,7 +265,7 @@ def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only
         print(f'Population {population}: selected {chosen}, GWFAST network SNR={score:.4f}; injecting {len(injected_indices)}/{len(events)} events with SNR {ceiling_operator} {MAX_INJECTION_SNR}.', flush=True)
         ifos = bilby.gw.detector.InterferometerList(['H1', 'L1'])
         for ifo in ifos:
-            ifo.minimum_frequency = 5.0
+            ifo.minimum_frequency = MINIMUM_FREQUENCY
             ifo.power_spectral_density = bilby.gw.detector.PowerSpectralDensity(asd_file=str(ASD_FILE))
         seed = NOISE_SEED + population
         np.random.seed(seed)
@@ -237,11 +274,13 @@ def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only
         noise = np.asarray([ifo.time_domain_strain.copy() for ifo in ifos])
         for ifo in ifos:
             ifo.minimum_frequency = MINIMUM_FREQUENCY
+            ifo.maximum_frequency = MAXIMUM_FREQUENCY
         generator = bilby.gw.WaveformGenerator(duration=DURATION, sampling_frequency=FS, start_time=START_TIME,
             frequency_domain_source_model=bilby.gw.source.lal_binary_black_hole,
             parameter_conversion=bilby.gw.conversion.convert_to_lal_binary_black_hole_parameters,
             waveform_arguments=dict(waveform_approximant=WAVEFORM_APPROXIMANT,
-                minimum_frequency=MINIMUM_FREQUENCY, reference_frequency=REFERENCE_FREQUENCY))
+                minimum_frequency=MINIMUM_FREQUENCY, maximum_frequency=MAXIMUM_FREQUENCY,
+                reference_frequency=REFERENCE_FREQUENCY))
         total = np.zeros((2, n))
         selected_signal = np.zeros_like(total) if batch_snr_ceiling_only else None
         for generated, i in enumerate(injected_indices, 1):
@@ -302,6 +341,7 @@ def main(summarize_callback=None, save_short_frames=True, batch_snr_ceiling_only
         print(f'Finished: {out}', flush=True)
         return folder
     write_json(RUN_ROOT / 'no_candidate.json', dict(max_populations=MAX_POPULATIONS,
+        batch_selection_snr_range_exclusive=batch_selection_snr_range,
         minimum_network_snr_exclusive=None if batch_snr_ceiling_only else MIN_NETWORK_SNR,
         maximum_injection_snr_exclusive=None if batch_snr_ceiling_only else MAX_INJECTION_SNR,
         maximum_injection_snr_inclusive=MAX_INJECTION_SNR if batch_snr_ceiling_only else None,

@@ -2,6 +2,16 @@
 
 所有参数在代码顶部修改，无需命令行参数。
 
+**当前频带以模型配置为准：** 不再强制10 Hz。`run_population_denoise.py` 读取checkpoint的 `args.fmin/fmax`，用于波形生成、物理时长/孤立判断、GWFAST筛选、模型预处理和输出还原；后续SNR、PE、残差和事件图读取保存的运行配置。当前best.pt和best2.pt均为20–512 Hz。权重文件不修改。新运行目录为原目录名加 `_model_band` 后缀，避免与旧GWFAST积分范围或临时10 Hz实验混用；下文无后缀路径均为历史示例。单事件从头运行用 `python run_all.py`，多事件用 `python run_multiple_events.py`，50事件SNR用 `python run_50_event_snrs.py`，只选所需入口。
+
+**ASD图：** `python plot_full_frame_asd.py` 使用所选种群的 `run_config.json` 内 `checkpoint_args.fmin/fmax` 做评估带通，不再固定5或10 Hz；完整2048秒参与Welch估计。左轴画原始纯噪声ASD和残差ASD，右轴画残差/原始纯噪声ASD，参考线0.7；H1/L1各一列。显示范围仍为10–500 Hz，仅模型分析频带内适合评价降噪。文件在 `isolated_event/asd_comparison/`。指定旧结果时设 `POPULATION_DIR` 为实际路径；只能按该结果的原配置分析，不能补回旧输出缺失频率。
+
+此次服务器需覆盖10个文件：`run_population_denoise.py`、`denoiser_model.py`、`run_all.py`、`run_multiple_events.py`、`run_50_event_snrs.py`、`run_three_case_pe.py`、`run_pure_signal_pe.py`、`summarize_population_denoise.py`、`replot_waveforms.py`、`plot_full_frame_asd.py`。以前20–512 Hz的模型输出可以保留，不必因恢复模型配置重跑；若做新统一频带的端到端实验，GWFAST筛选/注入列表相对最早版本也改变了，需在新目录跑完整入口。临时强制10 Hz的输出不能作为20 Hz模型配置的结果继续使用。`docs/10-512Hz运行与重算说明.md` 仅记录已撤回方案。
+
+**事件波形图最新设置：** `summarize_population_denoise.py` 顶部的 `MANUAL_PLOT_NOISE_FACTOR = 0.7` 仅控制事件图第三行及第四行的参考曲线。第三行显示信号＋0.7×原始噪声；第四行显示模型输出，并在底层叠加红色虚线的第三行数据，便于直接比较。第三行不标原先0.1噪声对应的SNR，避免误导。纯事件仍在第一行，四行共用时间范围，每行H1/L1纵轴统一。完整2048秒图仍使用原分析噪声比例（通常0.1），SNR、残差、PE和保存的分析数据不变。上传更新的 `summarize_population_denoise.py` 与 `replot_waveforms.py` 后，运行 `python replot_waveforms.py` 可复用已有数据重画。
+
+**要控制是否运行手动降噪参数估计：** `run_all.py`、`run_multiple_events.py`、`run_three_case_pe.py` 顶部均提供 `RUN_MANUAL_PE = False`，修改实际运行入口的开关即可。默认按原始 → 模型输出顺序做 PE；设为 True 后按原始 → 手动降噪 → 模型输出顺序做 PE。仅影响参数估计，手动降噪的数据、SNR、波形图及残差诊断照常保留。跳过时不删除已有 manual 参数估计结果，`three_case_summary.json` 会标记本次 manual 已跳过。纯信号 PE 不受影响。服务器请同步上传这三个更新的 Python 文件。
+
 **要对已生成的单事件纯信号做 Bilby 参数估计：** 运行 `python run_pure_signal_pe.py`。默认从 `runs/multi_event_isolated/` 自动找唯一的已有种群，多组时在顶部设置 `POPULATION_DIR`（例如 `RUN_ROOT / 'pop00002'`）；也支持指定批量结果的 `attemptXXXXX/pop00000`。需要已有 `full_frame.npz`、事件元数据、事件列表，以及种群父目录的 `run_config.json` 和 `noise_asd.txt`。从已有信号数组取出选中事件，使用原来的短片段边界，不加入噪声、不运行模型、不重新生成波形数据。若无单独保存的选中波形，必须通过孤立检查才能从总信号中提取。似然的 PSD 沿用原始数据非事件区间的估计方式（排除所有注入事件及余量），不能从纯信号估计 PSD；这是以原噪声灵敏度加权的零噪声参数恢复，后验宽度仍依赖 PSD。先验、频带和波形模型与三组 PE 一致。输出单独保存到所选种群的 `isolated_event/bilby_pe/pure_signal/`，含 `posterior_samples.csv`、Bilby 结果、`corner.png/pdf`（68% 和 95% 二维等高线）、PSD 和运行设置，原三组结果不覆盖。服务器需上传新增的 `run_pure_signal_pe.py` 和更新的 `run_three_case_pe.py`。
 
 若批量运行曾在模型输出后报 `Peak-search range too long`，可能是旧事件片段的采样点数为奇数。更新 `run_population_denoise.py` 和 `run_multiple_events.py`，直接重跑 `python run_multiple_events.py`：会复用已有完整数组，将旧片段末尾余量缩短一个采样点并同步已有短 GWF/元数据，再继续分析，不重新运行已保存的模型推理。新生成的片段会自动保证偶数长度。
@@ -10,13 +20,13 @@
 
 输出在本目录 `runs/multiple_isolated_events/attemptXXXXX/pop00000/`，每个事件的图和分析在其 `isolated_event/` 中；批次根目录的 `events_summary.csv` 汇总参数与三组网络 SNR，`progress.json` 记录完成数量和各事件路径。保留完整数组，不影响原先单事件结果。中断后运行同一命令，复用已保存数据及原 PE 续跑机制；生成配置改变时请换 `OUTPUT_ROOT`。顶部三个种子不变时重复运行仍可复现；改种子并换输出目录可找新一批事件。此入口每次以一组新超参数尝试，与 `run_all.py` 一次 LHS 采样多组的顺序不同，不保证第一例与原单事件相同。
 
-两张波形图中的手动对照已恢复为 `信号 + 0.1 × 原始噪声`，由 `summarize_population_denoise.py` 的 `MANUAL_PLOT_NOISE_FACTOR` 控制，并恢复显示原有 0.1 噪声对应的 SNR 标签。SNR 计算、残差诊断、GWF/NPZ 数据和 Bilby 参数估计不变。复用已有数据运行 `python replot_waveforms.py` 即可更新两图。
+事件图的手动对照使用顶部绘图系数（当前0.7），完整帧图使用原分析系数（通常0.1）。SNR 计算、残差诊断、GWF/NPZ 数据和 Bilby 参数估计不变。复用已有数据运行 `python replot_waveforms.py` 即可更新两图。
 
-**要只重画事件波形和完整 2048 秒波形图：** 运行 `python replot_waveforms.py`；多个种群时先设置顶部 `POPULATION_DIR`。需已有 `full_frame.npz` 和 `isolated_event/summary.json`；不重新运行模型、SNR 或 Bilby。四行事件图使用纯事件决定的共同横轴，模型行叠加红色加粗虚线纯事件；每行 H1/L1 纵轴统一。完整帧的模型行采用两探测器共同的绝对幅度 99.9 分位数乘 1.2 作为显示限值，超范围峰值用红三角标记，标注超范围样本数；原数组不改动。可在 `summarize_population_denoise.py` 顶部将 `FULL_FRAME_MODEL_PERCENTILE` 设为 100 恢复全部峰值范围。
+**要只重画事件波形和完整 2048 秒波形图：** 运行 `python replot_waveforms.py`；多个种群时先设置顶部 `POPULATION_DIR`。需已有 `full_frame.npz` 和 `isolated_event/summary.json`；不重新运行模型、SNR 或 Bilby。四行事件图使用纯事件决定的共同横轴，模型行叠加红色虚线手动对照（与第三行相同）；每行 H1/L1 纵轴统一。完整帧的模型行采用两探测器共同的绝对幅度 99.9 分位数乘 1.2 作为显示限值，超范围峰值用红三角标记，标注超范围样本数；原数组不改动。可在 `summarize_population_denoise.py` 顶部将 `FULL_FRAME_MODEL_PERCENTILE` 设为 100 恢复全部峰值范围。
 
-**要独立测试 50 个事件的三组 SNR：** 运行 `python run_50_event_snrs.py`。每次用新的超参数、CBC 和噪声种子采样一个种群，只注入 GWFAST 网络 SNR≤12 的事件，从中随机选一个事件；没有 SNR 下限，也不要求孤立。累计 50 个来自不同种群的事件。匹配滤波使用单独保存的选中事件波形，避免模板混入重叠的其他事件；待测数据仍保留整个种群，重叠会影响实际 SNR。三组通过 PyCBC 和各组完整 2048 秒 PSD 计算网络 SNR，不做 Bilby 参数估计。中断后运行同一命令即可续跑，已完成事件不再生成。
+**要独立测试 50 个事件的三组 SNR：** 运行 `python run_50_event_snrs.py`。每次用新的超参数、CBC 和噪声种子采样一个种群，只注入 GWFAST 网络 SNR≤12 的事件，从中随机选一个严格满足 `9 < GWFAST 网络 SNR < 12` 的事件，不要求孤立；无候选则继续新种群。累计 50 个来自不同种群的事件。顶部 `MIN_SELECTION_SNR` 和 `MAX_SELECTION_SNR` 控制目标的严格开区间，模型输入仍保留全部 SNR≤12 的注入事件。匹配滤波使用单独保存的选中事件波形，避免模板混入重叠的其他事件；待测数据仍保留整个种群，重叠会影响实际 SNR。三组通过 PyCBC 和各组完整 2048 秒 PSD 计算网络 SNR，不做 Bilby 参数估计。中断后运行同一命令即可续跑，已完成事件不再生成。
 
-输出在本文件夹 `runs/batch_50_event_snrs_le12_short_event/`（与旧的整段匹配滤波结果分开）：`snr_results.csv` 保存三组 SNR、比值和每个事件参数；`snr_results.json` 另含种群超参数与详细记录；`snr_ratios.png/pdf` 横轴为事件编号，纵轴为手动/原始及模型/原始的 SNR 比值，虚线为 1。`progress.json` 记录完成数量。最大尝试次数、目标事件数量与种子在脚本顶部修改。默认 `KEEP_FULL_FRAMES=False`，每个事件成功记录后仅删除本批次的完整数组，以免 50 个长序列占用大量磁盘；改为 True 可保留。原先 `runs/multi_event_isolated/` 的数据不受影响。
+输出在本文件夹 `runs/batch_50_event_snrs_gt9_lt12_short_event/`（与旧的整段匹配滤波结果分开）：`snr_results.csv` 保存三组 SNR、比值和每个事件参数；`snr_results.json` 另含种群超参数与详细记录；`snr_ratios.png/pdf` 横轴为事件编号，纵轴为手动/原始及模型/原始的 SNR 比值，虚线为 1。`progress.json` 记录完成数量。最大尝试次数、目标事件数量与种子在脚本顶部修改。默认 `KEEP_FULL_FRAMES=False`，每个事件成功记录后仅删除本批次的完整数组，以免 50 个长序列占用大量磁盘；改为 True 可保留。原先 `runs/multi_event_isolated/` 的数据不受影响。
 
 **要跑完整流程：** 在本文件夹执行：
 
@@ -94,3 +104,5 @@ python -m pip install pycbc
 **要检查匹配滤波：** 运行 `python test_snr_utils.py`。未安装 PyCBC 时相关数值测试会跳过；正式流程会在生成数据之前明确报错，不会回退到手写算法。已有数据只需重新运行汇总脚本即可更新 SNR，无需重新生成数据或运行 PE。
 
 `gwfast_snr.py`、`inference.py`、`snr_utils.py`、`waveform_plot_utils.py`、`pe_utils.py` 和 `denoiser_model.py` 是流程内部工具，无需单独运行。`test_snr_utils.py` 是轻量数值检查，不是生成入口。
+
+此次严格 9–12 的 50 事件批次更新，服务器需同时上传 `run_50_event_snrs.py` 和 `run_population_denoise.py`，然后运行 `python run_50_event_snrs.py`。新输出目录与原来的 SNR≤12 目标筛选结果分开，不混用旧结果。

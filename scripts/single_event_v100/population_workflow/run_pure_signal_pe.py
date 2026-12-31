@@ -3,7 +3,7 @@ from pathlib import Path
 
 # 所有设置在这里修改；直接 python run_pure_signal_pe.py。
 HERE = Path(__file__).resolve().parent
-RUN_ROOT = HERE / 'runs' / 'multi_event_isolated'
+RUN_ROOT = HERE / 'runs' / 'multi_event_isolated_model_band'
 POPULATION_DIR = None  # 自动找唯一已有种群；多组时填写 RUN_ROOT / 'pop00002'。
 # 批量结果也可填写 HERE / 'runs/multiple_isolated_events/attempt00001/pop00000'。
 NLIVE = 500
